@@ -1,0 +1,7 @@
+flask>=3.0
+waitress>=3.0
+pillow>=10.0
+# Headless: video decode only. The GUI wheel needs libxcb and breaks Docker/VPS.
+opencv-python-headless>=4.8
+# Required by Werkzeug's ssl_context="adhoc" (HTTPS is enabled by default).
+cryptography

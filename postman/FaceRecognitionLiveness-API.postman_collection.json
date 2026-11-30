@@ -1,0 +1,457 @@
+{
+  "info": {
+    "_postman_id": "faceplugin-facerecognition-liveness-demo-0001",
+    "name": "FaceRecognitionLiveness Demo API",
+    "description": "FacePlugin Face Recognition + Liveness Detection demo (Face-Recognition-LivenessDetection-Demo-Windows / -Linux).\nbaseUrl defaults to port 8094.\nRoutes are /api/v1/*; the older /api/* paths still work.\n\nThe launchers serve HTTPS by default, because a browser only gives a page the camera on localhost or over TLS. The certificate is self-signed, so turn OFF Postman's Settings > General > SSL certificate verification, or set baseUrl to http://127.0.0.1:8094 after starting with FACESDK_HTTPS=0.\n\nThe liveness session folder is the part worth reading: the server issues the challenge plan and rules on the recorded video. Nothing the browser reports decides the result.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "https://127.0.0.1:8094"
+    },
+    {
+      "key": "imageB64",
+      "value": ""
+    },
+    {
+      "key": "image2B64",
+      "value": ""
+    },
+    {
+      "key": "feature1",
+      "value": ""
+    },
+    {
+      "key": "feature2",
+      "value": ""
+    },
+    {
+      "key": "sessionId",
+      "value": ""
+    },
+    {
+      "key": "nonce",
+      "value": ""
+    },
+    {
+      "key": "recordingId",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "Shared",
+      "item": [
+        {
+          "name": "Health",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/health",
+            "header": [],
+            "description": "Liveness probe for the server itself. Answers before a license is loaded."
+          }
+        },
+        {
+          "name": "Version / backend",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/backend",
+            "header": [],
+            "description": "Product, API version, and the two runtime directories in use."
+          }
+        },
+        {
+          "name": "Machine code",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/machinecode",
+            "header": [],
+            "description": "Send this FPMC1. code to FacePlugin to be issued a license key."
+          }
+        },
+        {
+          "name": "License status",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/licenseStatus",
+            "header": [],
+            "description": "Combined state, plus each SDK's own under `sdks`. `recognition` and `liveness` are granted separately: one key may license only one of them, and the other feature then reports itself unlicensed instead of taking the server down."
+          }
+        },
+        {
+          "name": "Activate (FP1. text)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "FP1.PASTE_YOUR_LICENSE_KEY_HERE"
+            },
+            "url": "{{baseUrl}}/api/v1/activate",
+            "description": "Preferred: paste the FP1. key from FacePlugin (same content as license.txt). The key is fed to both SDKs and the reply says what each accepted."
+          }
+        },
+        {
+          "name": "Activate (form-data)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "license",
+                  "type": "text",
+                  "value": "FP1.PASTE_YOUR_LICENSE_KEY_HERE"
+                }
+              ]
+            },
+            "url": "{{baseUrl}}/api/v1/activate",
+            "description": "form-data license text, or a file part named license."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Liveness",
+      "item": [
+        {
+          "name": "Passive liveness (JSON)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"image\": \"{{imageB64}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/liveness",
+            "description": "Is this one photo a real face in front of a camera? Returns the SDK's own JSON: {\"pass\", \"result\": \"Real\"|\"Spoof\", \"score\"}.\n\nThis is a single frame. For an active check use the liveness session folder."
+          }
+        },
+        {
+          "name": "Passive liveness (form-data)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "image",
+                  "type": "file",
+                  "src": []
+                }
+              ]
+            },
+            "url": "{{baseUrl}}/api/v1/liveness",
+            "description": "Same check with an uploaded file instead of base64."
+          }
+        },
+        {
+          "name": "Passive liveness (legacy path)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"image\": \"{{imageB64}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/check_liveness",
+            "description": "Alias of /liveness, kept for callers written against the stand-alone liveness app."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Liveness session (active check)",
+      "description": "The server issues the check and decides the result. Run these in order.",
+      "item": [
+        {
+          "name": "1. Issue a session",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Carry the issued session into the verify request below.",
+                  "const d = (pm.response.json().data) || {};",
+                  "if (d.session_id) pm.collectionVariables.set('sessionId', d.session_id);",
+                  "if (d.nonce) pm.collectionVariables.set('nonce', d.nonce);",
+                  "pm.test('session issued', () => pm.expect(d).to.have.property('plan'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"mode\": \"circle\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/liveness/session",
+            "description": "Ask the server for a check. It chooses the challenges and their order, the head circle's start point and rotation, and the delay before each instruction, then returns them with a single-use nonce and an expiry.\n\nmode: \"circle\" (head circle then a blink, ~5 s) or \"classic\" (turn left, turn right, blink, plus one extra).\n\nThe reply's `plan` and `stepParams` are what the page must perform. The test script stores session_id and nonce for the next requests."
+          }
+        },
+        {
+          "name": "2. Upload the recording",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = (pm.response.json().data) || {};",
+                  "if (d.id) pm.collectionVariables.set('recordingId', d.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "video/webm"
+              }
+            ],
+            "body": {
+              "mode": "file",
+              "file": {
+                "src": ""
+              }
+            },
+            "url": "{{baseUrl}}/api/v1/recordings?ext=webm",
+            "description": "POST the video itself as the raw body (webm from Chrome/Edge/Firefox, mp4 from Safari). Select the file under Body > binary.\n\nThe reply's data.id is the recordingId used by the verify call. The test script stores it."
+          }
+        },
+        {
+          "name": "3. Store the recording's metadata (optional)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"note\": \"anything the client wants kept beside the video\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/recordings/{{recordingId}}/meta",
+            "description": "Saved next to the video as .json. Useful for your own analysis; the verdict does not depend on it."
+          }
+        },
+        {
+          "name": "4. Verify from the video",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nonce\": \"{{nonce}}\",\n  \"recordingId\": \"{{recordingId}}\",\n  \"result\": {\n    \"passed\": true,\n    \"startedAt\": 0,\n    \"finishedAt\": 13000\n  }\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/liveness/session/{{sessionId}}/verify",
+            "description": "Redeems the session and returns the real verdict.\n\nWith a recordingId the server decides from the video: passive liveness on frame 0, then it tracks the face across every frame, then it checks the movement is the scenario it issued. `result` is the client's own report; it is evidence, never the decision.\n\nThe reply carries `video` with frames, tracked, passive, per-step outcomes and a `timings` block in milliseconds.\n\nA failed check is 200 with passed:false. A session that cannot be redeemed is an error status: 403 wrong nonce, 404 unknown, 409 already used, 410 expired. Sessions are single use, so a retry needs a new one."
+          }
+        },
+        {
+          "name": "Verify from captures (fallback, weaker)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nonce\": \"{{nonce}}\",\n  \"result\": {\n    \"passed\": true,\n    \"startedAt\": 0,\n    \"finishedAt\": 13000\n  },\n  \"captures\": {\n    \"baseline\": \"{{imageB64}}\",\n    \"final\": \"{{imageB64}}\"\n  }\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/liveness/session/{{sessionId}}/verify",
+            "description": "Without a recordingId the server falls back to the still frames the caller sends. Weaker on purpose: a handful of frames cannot show whether the movement between them ever happened. Only for callers with no video to give."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Face recognition",
+      "item": [
+        {
+          "name": "Face detection (JSON)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"image\": \"{{imageB64}}\",\n  \"crop_image\": false\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/detect",
+            "description": "Faces with box, landmarks, pose and attributes (age, gender, emotion, eyes, glasses, mask, quality)."
+          }
+        },
+        {
+          "name": "Face detection (form-data)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "image",
+                  "type": "file",
+                  "src": []
+                }
+              ]
+            },
+            "url": "{{baseUrl}}/api/v1/detect"
+          }
+        },
+        {
+          "name": "Quality assessment (JSON)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"image\": \"{{imageB64}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/quality",
+            "description": "Is this photo good enough to enroll: sharpness, lighting, glare, noise, pose."
+          }
+        },
+        {
+          "name": "Extract template (JSON)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"image\": \"{{imageB64}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/feature",
+            "description": "Face template (base64) per face, for storing and comparing later."
+          }
+        },
+        {
+          "name": "1:1 verification (JSON)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"image1\": \"{{imageB64}}\",\n  \"image2\": \"{{image2B64}}\",\n  \"crop_image\": false\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/match",
+            "description": "Are these two photos the same person?"
+          }
+        },
+        {
+          "name": "1:1 verification (form-data)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "image1",
+                  "type": "file",
+                  "src": []
+                },
+                {
+                  "key": "image2",
+                  "type": "file",
+                  "src": []
+                }
+              ]
+            },
+            "url": "{{baseUrl}}/api/v1/match"
+          }
+        },
+        {
+          "name": "Compare templates (JSON)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"feature1\": \"{{feature1}}\",\n  \"feature2\": \"{{feature2}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/similarity",
+            "description": "Similarity of two templates from /feature, without the images."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Demo page",
+      "item": [
+        {
+          "name": "Open the demo",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/",
+            "description": "The static active-liveness page the server also serves. Open it in a browser rather than Postman: it needs a camera, and so localhost or HTTPS."
+          }
+        }
+      ]
+    }
+  ]
+}

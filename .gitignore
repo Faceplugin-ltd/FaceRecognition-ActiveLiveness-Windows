@@ -1,0 +1,45 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+
+# Native runtimes (download into libs/<sdk>/cpu)
+libs/**/cpu/*
+libs/**/gpu/*
+!libs/**/.gitkeep
+!libs/**/README.md
+libs/**/*.dll
+libs/**/*.fpk
+libs/**/*.so
+libs/**/*.dylib
+libs/**/*.lib
+libs/**/*.exp
+libs/**/*.pdb
+*.fpk
+onnxruntime*
+
+# Local gallery database and enrolled face images (biometric data)
+data/
+
+# Liveness recordings (video + landmarks: biometric data, never commit)
+recordings/
+
+# Local license / activation
+activation.dat
+license.dat
+FP1.*
+*.fp1
+
+# License key for this machine (never publish). The .example file ships.
+license.txt
+!license.txt.example
+
+# IDE / junk
+.idea/
+.vscode/
+*.iml
+*.log
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

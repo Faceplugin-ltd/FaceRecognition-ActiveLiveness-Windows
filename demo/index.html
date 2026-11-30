@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Liveness Check</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <!--
+    data-api-base: the API this page talks to. The server issues every check
+    (POST <api-base>/liveness/session) and decides the result
+    (POST <api-base>/liveness/session/<id>/verify). The page cannot pass a check on
+    its own: it runs the plan the server gave it and the server rules on the frames.
+    Leave it empty to use /api/v1 on the host serving this page.
+
+    data-save-url: where recordings are uploaded. Set to "" to disable; the result
+    screen then offers downloads instead.
+  -->
+  <body data-api-base="" data-save-url="api/v1/recordings">
+    <main class="card">
+      <!-- ============ start ============ -->
+      <section id="screen-start" class="screen">
+        <div class="icon-circle">
+          <svg viewBox="0 0 24 24" width="40" height="40" aria-hidden="true">
+            <path fill="currentColor" d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-4 0-8 2-8 5v1h16v-1c0-3-4-5-8-5Z" />
+          </svg>
+        </div>
+        <h1>Liveness check</h1>
+        <p class="muted">
+          A quick check that takes about 5 seconds: you'll slowly move your head in a circle, then
+          blink. This confirms you're a real person in front of the camera.
+        </p>
+        <ul class="tips">
+          <li>Find a well-lit place</li>
+          <li>Remove sunglasses or hats</li>
+          <li>Make sure only you are in the frame</li>
+        </ul>
+        <button id="btn-start" class="btn">Start</button>
+        <p class="small muted">The check is recorded on video for verification.</p>
+      </section>
+
+      <!-- ============ check ============ -->
+      <section id="screen-check" class="screen hidden">
+        <div class="viewer">
+          <video id="video" autoplay muted playsinline></video>
+          <svg class="ring" viewBox="0 0 100 100" aria-hidden="true">
+            <circle class="ring-bg" cx="50" cy="50" r="48" />
+            <circle id="ring-fg" class="ring-fg" cx="50" cy="50" r="48" />
+          </svg>
+          <!-- head-circle progress: 8 segments + a dot showing where the head points -->
+          <svg id="circle-ring" class="circle-ring hidden" viewBox="0 0 100 100" aria-hidden="true">
+            <circle id="head-dot" class="head-dot" cx="50" cy="50" r="4" />
+          </svg>
+          <div id="rec" class="rec hidden">REC</div>
+          <div id="cue" class="cue hidden"></div>
+          <div id="overlay" class="overlay">Loading…</div>
+        </div>
+
+        <ol id="steps" class="steps"></ol>
+
+        <p id="instruction" class="instruction">Please wait</p>
+        <p id="hint" class="hint"></p>
+        <p id="debug" class="small muted detail hidden"></p>
+
+        <div class="row">
+          <select id="camera-select" class="hidden" aria-label="Camera"></select>
+          <button id="btn-cancel" class="btn btn-ghost">Cancel</button>
+        </div>
+      </section>
+
+      <!-- ============ result ============ -->
+      <section id="screen-result" class="screen hidden">
+        <div id="result-photo" class="result-photo"></div>
+        <h1 id="result-title">Done</h1>
+        <p id="result-text" class="muted"></p>
+        <p id="result-detail" class="small muted detail"></p>
+        <!-- What the server found in the recording: filled by renderAnalysis(). -->
+        <div id="result-analysis" class="analysis hidden"></div>
+        <div id="result-files" class="result-files"></div>
+        <button id="btn-retry" class="btn">Try again</button>
+        <button id="btn-alt" class="btn btn-ghost hidden">Try the step-by-step check instead</button>
+      </section>
+    </main>
+
+    <!-- raw (un-mirrored) frame the models read from -->
+    <canvas id="frame" width="640" height="480" hidden></canvas>
+
+    <script src="vendor/ort.min.js"></script>
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>
