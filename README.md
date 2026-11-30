@@ -14,7 +14,7 @@ Jump: [Quick start](#quick-start) · [Get the runtime](#get-the-runtime) · [Sta
 ## Quick start
 
 - [ ] Clone [FaceRecognition-ActiveLiveness-Windows](https://github.com/Faceplugin-ltd/FaceRecognition-ActiveLiveness-Windows)
-- [ ] Download the **Lite** recognition runtime and the liveness runtime into `libs\` — [Get the runtime](#get-the-runtime)
+- [ ] Download the **Lite** recognition runtime and the liveness runtime into `libs\` — [Get the runtime](#get-the-runtime). Lite, not Plus: Plus is far slower on video
 - [ ] `pip install -r requirements.txt` then `run.bat` — API and demo on **8094**
 - [ ] Copy the machine code from the terminal (or `GET /api/v1/machinecode`)
 - [ ] [Contact us](#contact) for a license key → paste it at the prompt, or `POST /api/v1/activate`
@@ -102,13 +102,6 @@ More CPU than the single-image products: this one analyses a whole video per che
 | Face Liveness Detection | [FaceLivenessDetection-Windows releases](https://github.com/Faceplugin-ltd/FaceLivenessDetection-Windows/releases/tag/latest) | `libs\liveness\cpu\` |
 
 The recognition release holds **two editions**. Take **Lite** unless you already know you need Plus.
-
-| Edition | Use it for |
-| ------- | ---------- |
-| **Lite** (recommended) | The standard recognition engine, and what this demo is tuned against |
-| **Plus** | The premium engine, for higher-accuracy deployments |
-
-Both expose the same API and the same file layout, so you can switch later without changing your integration.
 
 1. Clone the repo (if you have not already):
 

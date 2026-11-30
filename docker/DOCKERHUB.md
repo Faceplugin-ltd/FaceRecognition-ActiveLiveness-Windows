@@ -94,6 +94,17 @@ POST /api/v1/liveness/session/<id>/verify  {nonce, result, recordingId} → verd
 
 Mount a volume at `/app/recordings` to keep the recordings.
 
+## A note on the recognition engine
+
+The image ships the **Lite** recognition engine. Lite is the right choice here: this product
+runs the engine over every frame of a recorded video, so a per-call difference is multiplied
+by a hundred or more. Measured on one machine, CPU-only, against the Plus engine:
+`detect` 130 ms vs 567 ms, `face_attribute` 31 ms vs 562 ms, `getFeature` 108 ms vs 1008 ms.
+That is the difference between a verdict in about 5 seconds and one taking well over 20.
+
+Plus is worth it where the extra recognition accuracy pays — a 1:1 comparison on a still
+photo — not for a video liveness check.
+
 ## Requirements
 
 | Item | Minimum | Recommended |
