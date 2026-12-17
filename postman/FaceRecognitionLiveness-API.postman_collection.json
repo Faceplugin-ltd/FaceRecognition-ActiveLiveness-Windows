@@ -179,6 +179,47 @@
       ]
     },
     {
+      "name": "Deepfake",
+      "item": [
+        {
+          "name": "Deepfake",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"image\": \"{{imageB64}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/deepfake",
+            "description": "Whole frame. Face not required. data: {fake_score, fake, threshold}. fake when fake_score > 0.5. Also at /api/deepfake."
+          }
+        },
+        {
+          "name": "Liveness and deepfake",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"image\": \"{{imageB64}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/liveness_deepfake",
+            "description": "Liveness first, then deepfake. data.pass is true only when liveness passes and fake is false. No face: code 2 NO_FACE. Also at /api/liveness_deepfake."
+          }
+        }
+      ]
+    },
+    {
       "name": "Liveness session (active check)",
       "description": "The server issues the check and decides the result. Run these in order.",
       "item": [

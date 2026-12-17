@@ -76,7 +76,7 @@ function setOverlay(text) {
 // ------------------------------------------------------------------ models
 function loadEngine() {
   if (!enginePromise) {
-    engine = new FaceEngine({ modelPath: "models/", wasmPath: "vendor/" });
+    engine = new FaceEngine({ modelPath: "models/", wasmPath: "ort/" });
     enginePromise = engine
       .load((done, total) => setOverlay(`Loading face models… ${done}/${total}`))
       .catch((e) => {

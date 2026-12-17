@@ -240,9 +240,40 @@ def tiny_frames(n: int = 20):
     return [(i, i * 70.0, image) for i in range(n)]
 
 
+def test_blink_uses_openness_recorded_while_tracking():
+    """A blink already measured on the tail must not call face_attribute."""
+    frames = tiny_frames()
+    start = va.eye_tail_start(len(frames))
+    observations = []
+    for index, _t, _image in frames:
+        observation = va.Observation(index=index, t_ms=index * 70.0, track_id=1, yaw=0.0, pitch=0.0)
+        if index >= start:
+            observation.eyes_open = 1.0 if index == start else 0.11
+        observations.append(observation)
+
+    def detect(_image):
+        raise AssertionError("attribute detect ran for a tracked blink")
+
+    result = va.check_blink(frames, detect, observations=observations)
+    assert result["passed"] is True
+    assert result["closed_at_frame"] == start + 1
+
+
 def test_blink_is_found_when_the_eyes_close():
-    result = va.check_blink(tiny_frames(), _detect_stub(open_for=5))
+    result = va.check_blink(tiny_frames(), _detect_stub(open_for=1))
     assert result["passed"], result
+
+
+def test_blink_detect_runs_only_on_the_tail():
+    calls = {"n": 0}
+
+    def detect(_image):
+        calls["n"] += 1
+        return json.dumps({"data": [eyes(1.0)]})
+
+    frames = tiny_frames(20)
+    va.check_blink(frames, detect)
+    assert calls["n"] == len(frames) - va.eye_tail_start(len(frames))
 
 
 def test_no_blink_when_the_eyes_stay_open():
@@ -288,8 +319,54 @@ def test_no_face_at_all():
     assert VideoAnalyzer().check_continuity(obs) == ["no_face_in_video"]
 
 
+def test_track_uses_the_worker_when_it_finds_a_face(monkeypatch):
+    """Pose tracking must not call the attribute API once the worker has a face."""
+
+    class Tracker:
+        def tracker_session(self):
+            from contextlib import contextmanager
+
+            @contextmanager
+            def session():
+                yield
+
+            return session()
+
+        def vw_add_frame(self, _image):
+            return "{}"
+
+        def vw_poll_events(self):
+            if getattr(self, "_sent", False):
+                return json.dumps({"data": []})
+            self._sent = True
+            faces = [
+                {
+                    "event": "tracking",
+                    "frame_id": i,
+                    "faces": [
+                        {
+                            "track_id": 7,
+                            "facePose": {"yaw": 3.0, "pitch": -1.0, "roll": 0.0},
+                            "faceRegion": {"x": 1, "y": 2, "width": 3, "height": 4},
+                        }
+                    ],
+                }
+                for i in range(4)
+            ]
+            return json.dumps({"data": faces})
+
+    def detect(_image):
+        raise AssertionError("attribute detect ran during tracking")
+
+    monkeypatch.setattr(va, "to_jpeg_b64", lambda *a, **k: "x")
+    frames = [(i, i * 70.0, object()) for i in range(4)]
+    obs = VideoAnalyzer(detect_fn=detect, tracker=Tracker()).track(frames)
+    assert len(obs) == 4
+    assert all(o.has_face and o.track_id == 7 and o.yaw == 3.0 for o in obs)
+
+
 def test_track_uses_attributes_when_videoworker_is_unavailable(monkeypatch):
-    """Current far.fpk cannot start VideoWorker; pose must come from detect_fn."""
+    """With no tracker, pose still comes from detect_fn."""
 
     def detect(_image):
         return json.dumps(

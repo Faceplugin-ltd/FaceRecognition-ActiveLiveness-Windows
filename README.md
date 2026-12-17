@@ -15,7 +15,7 @@ Jump: [Quick start](#quick-start) · [Get the runtime](#get-the-runtime) · [Sta
 
 - [ ] Clone [FaceRecognition-ActiveLiveness-Windows](https://github.com/Faceplugin-ltd/FaceRecognition-ActiveLiveness-Windows)
 - [ ] Download the **Lite** recognition runtime and the liveness runtime into `libs\` — [Get the runtime](#get-the-runtime). Lite, not Plus: Plus is far slower on video
-- [ ] `pip install -r requirements.txt` then `run.bat` — API and demo on **8094**
+- [ ] `pip install -r requirements.txt` then `python app.py` — API and demo on **8094**
 - [ ] Copy the machine code from the terminal (or `GET /api/v1/machinecode`)
 - [ ] [Contact us](#contact) for a license key → paste it at the prompt, or `POST /api/v1/activate`
 - [ ] Open **https://localhost:8094/** and run a check — [Active liveness check](#active-liveness-check)
@@ -41,6 +41,8 @@ All processing stays on your machine. **No** biometric data is sent to FacePlugi
 | ------- | --- |
 | **Active liveness** — server-issued challenge, verified from the recorded video | `POST /api/v1/liveness/session` · `POST /api/v1/liveness/session/{id}/verify` · [how it works](#active-liveness-check) |
 | **Passive liveness** — one photo, real or spoof | `POST /api/v1/liveness` · `sdk.liveness` |
+| **Deepfake** — whole frame; a face is not required. Fake when `fake_score` is strictly above 0.5 | `POST /api/v1/deepfake` · `sdk.deepfake` |
+| **Liveness and deepfake** — liveness first, then deepfake. Outer `pass` is true only when liveness passes and `fake` is false. No face returns code 2 `NO_FACE` | `POST /api/v1/liveness_deepfake` · `sdk.liveness_deepfake` |
 | **1:1 verification** (two images) | `POST /api/v1/match` · `sdk.match` |
 | Face detection (bounding box, landmarks, pose, attributes) | `POST /api/v1/detect` · `sdk.detect` |
 | Face attributes without the quality models (faster) | `sdk.face_attribute` |
@@ -94,14 +96,14 @@ More CPU than the single-image products: this one analyses a whole video per che
 
 ## Get the runtime
 
-`libs\` is empty on GitHub because the native binaries and model files are too large. This product is **CPU-only**, and it needs **both** runtimes, each in its own folder.
+`libs\` is empty on GitHub because the native binaries and model files are too large. This product is **CPU-only**. Both SDK libraries and every model go in the same folder, `libs\cpu\`.
 
 | Runtime | Download | Extract to |
 | ------- | -------- | ---------- |
-| Face Recognition — **Lite** (recommended) | [FaceRecognition-Windows releases](https://github.com/Faceplugin-ltd/FaceRecognition-Windows/releases/tag/latest) | `libs\recognition\cpu\` |
-| Face Liveness Detection | [FaceLivenessDetection-Windows releases](https://github.com/Faceplugin-ltd/FaceLivenessDetection-Windows/releases/tag/latest) | `libs\liveness\cpu\` |
+| Face Recognition — **Lite** (recommended) | [FaceRecognition-Windows releases](https://github.com/Faceplugin-ltd/FaceRecognition-Windows/releases/tag/latest) | `libs\cpu\` |
+| Face Liveness Detection | [FaceLivenessDetection-Windows releases](https://github.com/Faceplugin-ltd/FaceLivenessDetection-Windows/releases/tag/latest) | `libs\cpu\` |
 
-The recognition release holds **two editions**. Take **Lite** unless you already know you need Plus.
+The recognition release holds **two editions**. Take **Lite** unless you already know you need Plus. Put both archives in `libs\cpu\` so the libraries and `fpmodels` sit together.
 
 1. Clone the repo (if you have not already):
 
@@ -111,12 +113,25 @@ The recognition release holds **two editions**. Take **Lite** unless you already
    ```
 
 2. Open each release page above and download the Windows archive.
-3. Extract the files **directly** into their folders, not into a subfolder:
+3. Extract both archives **directly** into `libs\cpu\`, not into a nested subfolder:
 
    ```text
-   libs\recognition\cpu\    FaceRecognitionSDK.dll, facerec.dll, far.fpk, onnxruntime.dll, ...
-   libs\liveness\cpu\       FaceLivenessSDK.dll,    facerec.dll, fal.fpk, onnxruntime.dll, ...
+   Face-Recognition-LivenessDetection-Demo-Windows/
+   └── libs/cpu/
+           ├── FaceRecognitionSDK.dll
+           ├── FaceLivenessSDK.dll
+           ├── onnxruntime.dll
+           ├── onnxruntime_providers_shared.dll
+           └── fpmodels/
+                   ├── det.fpx
+                   ├── lmk.fpx
+                   ├── attr.fpx
+                   ├── recog.fpx
+                   ├── live.fpx
+                   └── deepfake.fpx
    ```
+
+   `det.fpx`, `lmk.fpx`, `attr.fpx`, and `recog.fpx` are the recognition models. `det.fpx`, `lmk.fpx`, and `live.fpx` load when liveness starts. `deepfake.fpx` loads on the first deepfake call.
 
 4. Install the Python dependencies:
 
@@ -124,12 +139,12 @@ The recognition release holds **two editions**. Take **Lite** unless you already
    pip install -r requirements.txt
    ```
 
-Keep the two folders separate — do not merge them, and do not delete one SDK's copy of a file because the other already has it. Both ship `facerec.dll` and `onnxruntime.dll` at different versions, and only one copy of each can live in a process; `sdk.py` loads the **newer** of each before either SDK, and the start-up banner says which. See [libs/README.md](libs/README.md).
+Both libraries load from that one folder. See [libs/README.md](libs/README.md).
 
 ## Start the API
 
 ```bat
-run.bat
+python app.py
 ```
 
 API and demo page: **https://localhost:8094/** — or **https://&lt;this-machine-ip&gt;:8094/** from a phone on the same network. Accept the certificate warning the first time.
@@ -139,7 +154,7 @@ HTTPS is on by default because browsers only grant camera access on `localhost` 
 ```bat
 set FACESDK_HTTPS=0
 set FACESDK_BIND_HOST=127.0.0.1
-run.bat
+python app.py
 ```
 
 The API starts even if activation fails. Copy the **machine code** from the log and send it to FacePlugin.
@@ -168,7 +183,7 @@ Licenses are **offline** and bound to your machine. Offline cryptography is pre-
 4. **Activate** with the license key:
 
 ```bat
-:: After run.bat, paste the license key at the terminal prompt. You can try 3 times.
+:: After python app.py, paste the license key at the terminal prompt. You can try 3 times.
 
 :: Or paste the license key into .\license.txt (overwrite the file), then:
 
@@ -329,7 +344,7 @@ analyzer = video_analysis.VideoAnalyzer(
 verdict = analyzer.analyse("recordings/....webm", plan, step_params)
 ```
 
-HTTP endpoints (all under `/api/v1`, also at `/api`): `health`, `machinecode`, `licenseStatus`, `backend`, `activate`, `liveness`, `check_liveness`, `liveness/session`, `liveness/session/{id}/verify`, `recordings`, `recordings/{id}/meta`, `detect`, `quality`, `match`, `feature`, `similarity`. Full reference: the Postman collection.
+HTTP endpoints (all under `/api/v1`, also at `/api`): `health`, `machinecode`, `licenseStatus`, `backend`, `activate`, `liveness`, `check_liveness`, `deepfake`, `liveness_deepfake`, `liveness/session`, `liveness/session/{id}/verify`, `recordings`, `recordings/{id}/meta`, `detect`, `quality`, `match`, `feature`, `similarity`. Full reference: the Postman collection.
 
 ```bat
 python -m pytest tests/ -q

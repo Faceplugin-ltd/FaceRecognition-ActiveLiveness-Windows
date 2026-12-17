@@ -40,8 +40,8 @@ function iou(a, b) {
 }
 
 export class FaceEngine {
-  constructor({ modelPath = "models/", wasmPath = "vendor/" } = {}) {
-    if (!ort) throw new Error("onnxruntime-web (vendor/ort.min.js) is not loaded");
+  constructor({ modelPath = "models/", wasmPath = "ort/" } = {}) {
+    if (!ort) throw new Error("onnxruntime-web (ort/ort.min.js) is not loaded");
     this.modelPath = modelPath;
     ort.env.wasm.wasmPaths = wasmPath;
     // threads need cross-origin isolation (COOP/COEP headers); fall back to 1 thread

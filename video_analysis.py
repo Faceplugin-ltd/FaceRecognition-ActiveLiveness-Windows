@@ -13,14 +13,13 @@ checks are cheapest and most decisive.
 Each step uses the SDK calls the product already ships:
 
     passive liveness   sdk.liveness(frame)                 -> real / spoof
-    tracking           sdk.face_attribute / detect(frame)  -> per-frame pose and box
-                       (optional VideoWorker if it starts)
-    blink              sdk.face_attribute / detect(frame)  -> EyesLeft / EyesRight
+    tracking           sdk video worker                    -> per-frame pose and box
+    blink              eye openness on the last 15% of frames
 
-``far.fpk`` in current recognition runtimes does not ship ``fp_video_worker.xml``, so
-``FaceSDK_vw_start`` fails and the VideoWorker path never produces tracks. Pose is
-therefore read with the same per-frame attribute call the blink check already uses.
-VideoWorker remains as a fast path when a runtime can start it.
+Tracking uses the video worker. That pass is detection, landmarks and head pose.
+Attributes, including the eyes, stay off for the whole clip. A blink is decided
+from the last 15% of frames only: the eye model when the tracker can run it,
+otherwise face_attribute on that same tail.
 
 Everything is injected (``liveness_fn``, ``detect_fn``, ``tracker``) so the logic can be
 tested without the native libraries loaded.
@@ -33,10 +32,11 @@ browser's convention so both halves agree:
 
     right = 0, down = 2, left = 4, up = 6, counted clockwise on screen
 
-``YAW_SIGN`` and ``PITCH_SIGN`` map the SDK's signs onto that convention. They are the
-one thing to calibrate against a real recording from your own camera: record a single
-genuine check, run it through :func:`analyse`, and if the reported start point and
-direction come out mirrored, flip the sign. Everything else here is independent of it.
+``YAW_SIGN`` and ``PITCH_SIGN`` map the SDK's signs onto that convention. This SDK's
+head-pose yaw is negative for a turn to the subject's right, which is screen-right on
+the mirrored preview, so yaw is negated. Pitch is positive looking up, so it is
+negated too. One wrong sign mirrors the circle: the shape is right and clockwise is
+reported as anticlockwise.
 """
 
 from __future__ import annotations
@@ -60,10 +60,11 @@ MIN_FPS, MAX_FPS, DEFAULT_FPS = 1.0, 120.0, 30.0
 ANALYSIS_FPS = 10.0
 
 # Pose -> sector
-# Calibrated against a real head circle recorded on this SDK: the browser's y runs
-# down the screen while the SDK reports pitch positive upwards, so pitch is inverted.
-# Getting this wrong mirrors the circle, which reads as the right shape going the wrong
-# way — 8/8 directions visited, "clockwise" reported as "anticlockwise".
+# Sectors follow the mirrored preview, where the subject's right is screen-right.
+# This SDK's head-pose yaw comes out negative for that turn (its own five-point
+# landmarks say the opposite), so yaw is negated. Pitch is positive looking up
+# while screen y grows downward, so pitch is negated. One wrong sign mirrors the
+# circle: 8/8 sectors visited, clockwise reported as anticlockwise.
 YAW_SIGN = -1.0
 PITCH_SIGN = -1.0
 NEUTRAL_FRAMES = 6               # frames averaged for the subject's neutral pose
@@ -79,7 +80,9 @@ CIRCLE_MIN_CONSISTENCY = 0.75    # fraction of sector changes going the issued w
 TURN_MIN_DEG = 15.0
 LOOK_MIN_DEG = 10.0
 
-# Blink
+# Blink. The head circle is the long part; the blink is at the end, so eye
+# openness is measured on the last fraction of frames and nowhere earlier.
+EYE_TAIL_FRACTION = 0.15
 BLINK_MAX_DETECTS = 24           # cap the attribute calls spent looking for a blink
 # A blink at 10 fps lasts ~9 frames (the recorded one held 863 ms); sampling at least
 # this often cannot step over one.
@@ -110,6 +113,7 @@ class Observation:
     pitch: float | None = None
     roll: float | None = None
     box: dict | None = None
+    eyes_open: float | None = None
 
     @property
     def has_face(self) -> bool:
@@ -386,16 +390,44 @@ def eye_openness(face: dict) -> float | None:
     return sum(scores) / len(scores) if scores else None
 
 
-def check_blink(frames, detect_fn, start_index: int = 0) -> dict:
-    """Did the eyes close and open again, somewhere after ``start_index``?
+def eye_tail_start(frame_count: int) -> int:
+    """Index of the first frame in the blink window, the last 15% of the video."""
+    if frame_count <= 0:
+        return 0
+    tail = max(1, int(round(frame_count * EYE_TAIL_FRACTION)))
+    return frame_count - tail
 
-    detect() is far more expensive than tracking, so only a bounded, evenly spaced
-    sample of the frames after the previous step is examined.
+
+def check_blink(frames, detect_fn, start_index: int = 0, observations=None) -> dict:
+    """Did the eyes close and open again in the last 15% of the video?
+
+    The search starts at the later of the issued cursor and that tail. Eye openness
+    recorded for those frames is used when the tracker supplied it. Otherwise
+    face_attribute is sampled on the same tail only.
     """
     import json
 
-    candidates = [f for f in frames if f[0] >= start_index]
+    start_index = max(int(start_index or 0), eye_tail_start(len(frames)))
     result = {"type": "blink", "passed": False, "samples": []}
+    tracked = [
+        o for o in (observations or [])
+        if o.index >= start_index and isinstance(o.eyes_open, (int, float))
+    ]
+    if tracked:
+        seen_open = False
+        for observation in tracked:
+            openness = max(0.0, min(1.0, float(observation.eyes_open)))
+            result["samples"].append({"frame": observation.index, "open": round(openness, 2)})
+            if openness >= BLINK_CLOSED_BELOW:
+                seen_open = True
+            elif seen_open:
+                result["passed"] = True
+                result["closed_at_frame"] = observation.index
+                return result
+        result["reason"] = "no_blink"
+        return result
+
+    candidates = [f for f in frames if f[0] >= start_index]
     if not candidates:
         result["reason"] = "no_blink"
         return result
@@ -506,7 +538,7 @@ class VideoAnalyzer:
             observations.append(observation)
         return observations
 
-    def track_with_videoworker(self, frames) -> list[Observation]:
+    def track_with_videoworker(self, frames, eyes: bool = False) -> list[Observation]:
         """Push every frame through the VideoWorker and collect the pose it reports.
 
         The worker is asynchronous: results arrive several frames behind whatever is
@@ -539,9 +571,16 @@ class VideoAnalyzer:
                 observation.pitch = pose.get("pitch")
                 observation.roll = pose.get("roll")
                 observation.box = face.get("faceRegion")
+                openness = face.get("eyesOpen")
+                if isinstance(openness, (int, float)):
+                    observation.eyes_open = float(openness)
             return taken
 
-        with self._tracker.tracker_session():
+        import inspect
+
+        session = self._tracker.tracker_session
+        kwargs = {"eyes": True} if eyes and "eyes" in inspect.signature(session).parameters else {}
+        with session(**kwargs):
             for _index, _t_ms, image in frames:
                 self._tracker.vw_add_frame(to_jpeg_b64(image))
                 absorb(self._tracker.vw_poll_events())
@@ -553,35 +592,37 @@ class VideoAnalyzer:
                     time.sleep(0.02)
         return observations
 
-    def track(self, frames) -> list[Observation]:
-        """Follow the face across the video; prefer attributes when VideoWorker fails."""
-        # Attribute path first when available: current recognition packs cannot start
-        # the VideoWorker at all, and a failed worker previously reported 0 tracked
-        # frames on every genuine recording.
+    def track(self, frames, eyes: bool = False) -> list[Observation]:
+        """Follow the face with the video worker. Attributes are the fallback."""
         if self._detect is None and self._tracker is None:
             raise VideoError("tracker_unavailable")
 
-        if self._detect is not None:
-            observations = self.track_with_attributes(frames)
-            if any(o.has_face for o in observations):
-                return observations
-            # No face via attributes: still return these rather than an empty worker
-            # result that used to look like "0 of N frames" after vw_start failed.
-            if self._tracker is None:
-                return observations
-
         if self._tracker is not None:
             try:
-                worker = self.track_with_videoworker(frames)
+                worker = self.track_with_videoworker(frames, eyes=eyes)
             except Exception as ex:  # noqa: BLE001
                 if self._detect is None:
                     raise VideoError(f"tracking_failed: {ex}") from ex
-                return observations
-            if any(o.has_face for o in worker):
-                return worker
-            return worker if self._detect is None else observations
+            else:
+                if any(o.has_face for o in worker) or self._detect is None:
+                    return worker
 
-        return observations
+        return self.track_with_attributes(frames)
+
+    def _measure_tail_eyes(self, frames, observations) -> None:
+        """Eye openness for the last 15% of frames. Earlier frames are left alone."""
+        if self._tracker is None or not frames or not observations:
+            return
+        start = eye_tail_start(len(frames))
+        # The worker numbers frames from 0 in submission order, so the tail is reindexed.
+        tail = [(n, frames[i][1], frames[i][2]) for n, i in enumerate(range(start, len(frames)))]
+        try:
+            measured = self.track_with_videoworker(tail, eyes=True)
+        except Exception:  # noqa: BLE001
+            return
+        for local, observation in zip(measured, observations[start:]):
+            if isinstance(local.eyes_open, (int, float)):
+                observation.eyes_open = local.eyes_open
 
     # -- step 3: one face, no splices ------------------------------------------
 
@@ -632,7 +673,8 @@ class VideoAnalyzer:
             elif step_type in ("lookUp", "lookDown"):
                 outcome = check_look(observations, step_type)
             elif step_type == "blink":
-                outcome = check_blink(frames, self._detect, start_index=cursor)
+                self._measure_tail_eyes(frames, observations)
+                outcome = check_blink(frames, self._detect, start_index=cursor, observations=observations)
             else:
                 outcome = {"type": step_type, "passed": True, "note": "not checked"}
             results.append(outcome)
@@ -670,9 +712,9 @@ class VideoAnalyzer:
         if analysis.passive.get("live") is False:
             return analysis.fail("spoof_detected").as_dict()
 
-        # 2. Follow the face across the video.
+        # 2. Follow the face across the video. Pose only: no attributes, no eyes.
         try:
-            observations = self.track(frames)
+            observations = self.track(frames, eyes=False)
         except VideoError as ex:
             return analysis.fail(str(ex)).as_dict()
         except Exception as ex:  # noqa: BLE001

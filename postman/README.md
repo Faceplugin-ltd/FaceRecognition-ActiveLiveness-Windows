@@ -4,7 +4,7 @@ baseUrl: `https://127.0.0.1:8094`
 
 Import `FaceRecognitionLiveness-API.postman_collection.json`.
 
-Folders: Shared (health, license), Liveness (passive, one frame), Liveness session (the
+Folders: Shared (health, license), Liveness (passive, one frame), Deepfake (whole frame, and liveness then deepfake), Liveness session (the
 active check: issue, upload the recording, verify), Face recognition (detection, quality,
 1:1 verification, templates), Demo page.
 

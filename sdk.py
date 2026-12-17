@@ -1,27 +1,15 @@
 """ctypes bindings to both native SDKs (Windows).
 
-This app drives two separate native libraries in one process:
+Both libraries and every model live in one folder:
 
-    libs/recognition/cpu/FaceRecognitionSDK.dll   detect, quality, match, feature, tracker
-    libs/liveness/cpu/FaceLivenessSDK.dll         passive liveness
+    libs/cpu/FaceRecognitionSDK.dll   detect, quality, match, feature, tracker
+    libs/cpu/FaceLivenessSDK.dll      passive liveness and deepfake
+    libs/cpu/fpmodels/                det, lmk, attr, recog, live, deepfake
 
-Two things have to be got right to run them together.
-
-**Identical symbol names.** Both export ``FaceSDK_initSDK``, ``FaceSDK_activate``,
-``FaceSDK_getMachineCode`` and friends. That is safe here because every call goes
-through the handle of the library it belongs to, and neither leaks its exports into the
-global namespace where the other could pick them up. Never call these through a bare
-symbol lookup.
-
-**Shared dependencies.** Both SDKs ship their own ``facerec`` and ``onnxruntime``, but
-the loader keys a library by its base name, so only one copy of each can exist in a
-process and the first one loaded serves both. The versions are *not* the same —
-recognition currently carries onnxruntime 1.24, liveness carries 1.18 — and the newer
-SDK fails outright against the older runtime ("The requested API version [23] is not
-available"). :func:`shared_dependencies` therefore picks the newer copy of each and
-loads it before either SDK; ONNX Runtime keeps its C API backward compatible, so the
-SDK built against the older one still works against the newer runtime. ``CONFLICTS``
-lists the ones where the two SDKs disagreed, for the startup banner.
+Both export ``FaceSDK_initSDK``, ``FaceSDK_activate``, ``FaceSDK_getMachineCode`` and
+friends. That is safe here because every call goes through the handle of the library
+it belongs to, and neither leaks its exports into the global namespace where the other
+could pick them up. Never call these through a bare symbol lookup.
 
 Each library keeps its own license state, so ``activate()`` feeds the same key to both
 and reports what each one accepted. A level 2+ key licenses both; a recognition-only or
@@ -44,17 +32,15 @@ import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-LIBS = ROOT / "libs"
-RECOGNITION_LIB = LIBS / "recognition" / "cpu"
-LIVENESS_LIB = LIBS / "liveness" / "cpu"
-RECOGNITION_DLL = RECOGNITION_LIB / "FaceRecognitionSDK.dll"
-LIVENESS_DLL = LIVENESS_LIB / "FaceLivenessSDK.dll"
+LIB = ROOT / "libs" / "cpu"
+RECOGNITION_DLL = LIB / "FaceRecognitionSDK.dll"
+LIVENESS_DLL = LIB / "FaceLivenessSDK.dll"
 
 # Both runtimes resolve data files (packs, models) relative to the working directory.
 os.chdir(ROOT)
 
-# idliveface/OpenVINO can access-violate on a cold LoadLibrary; keep OpenMP modest and
-# the compiled-kernel cache local. Must be set before either library is loaded.
+# A cold library load can crash. Keep OpenMP to one thread and the
+# compiled-kernel cache local. Must be set before either library is loaded.
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault(
     "OV_CACHE_DIR", str(Path(os.environ.get("TEMP", str(ROOT))) / "faceplugin-ov-cache")
@@ -71,119 +57,16 @@ def _missing(path: Path, where: str) -> None:
 
 
 if not RECOGNITION_DLL.is_file():
-    _missing(RECOGNITION_DLL, "libs\\recognition\\cpu")
+    _missing(RECOGNITION_DLL, "libs\\cpu")
 if not LIVENESS_DLL.is_file():
-    _missing(LIVENESS_DLL, "libs\\liveness\\cpu")
+    _missing(LIVENESS_DLL, "libs\\cpu")
 
-# Each SDK ships its own copy of shared dependencies (onnxruntime, the MSVC runtime,
-# facerec). Both directories go on PATH so either can resolve its own, and
-# add_dll_directory covers the loader when PATH is not consulted.
-for _dir in (RECOGNITION_LIB, LIVENESS_LIB):
-    os.environ["PATH"] = str(_dir) + os.pathsep + os.environ.get("PATH", "")
-    if hasattr(os, "add_dll_directory"):
-        os.add_dll_directory(str(_dir))
+os.environ["PATH"] = str(LIB) + os.pathsep + os.environ.get("PATH", "")
+if hasattr(os, "add_dll_directory"):
+    os.add_dll_directory(str(LIB))
 
 _LOADER = ctypes.WinDLL
-_SHARED_GLOB = "*.dll"
-
-
-def _dll_version(path: Path):
-    """The file's version resource as a tuple, or None when it has none."""
-    from ctypes import wintypes
-
-    text = str(path)
-    size = ctypes.windll.version.GetFileVersionInfoSizeW(text, None)
-    if not size:
-        return None
-    buf = ctypes.create_string_buffer(size)
-    if not ctypes.windll.version.GetFileVersionInfoW(text, 0, size, buf):
-        return None
-    block, length = ctypes.c_void_p(), wintypes.UINT()
-    if not ctypes.windll.version.VerQueryValueW(
-        buf, "\\", ctypes.byref(block), ctypes.byref(length)
-    ):
-        return None
-
-    class _FixedFileInfo(ctypes.Structure):
-        _fields_ = [
-            ("dwSignature", wintypes.DWORD),
-            ("dwStrucVersion", wintypes.DWORD),
-            ("dwFileVersionMS", wintypes.DWORD),
-            ("dwFileVersionLS", wintypes.DWORD),
-        ]
-
-    info = ctypes.cast(block, ctypes.POINTER(_FixedFileInfo)).contents
-    return (
-        info.dwFileVersionMS >> 16,
-        info.dwFileVersionMS & 0xFFFF,
-        info.dwFileVersionLS >> 16,
-        info.dwFileVersionLS & 0xFFFF,
-    )
-
-
-
-def shared_dependencies() -> list[dict]:
-    """Libraries both SDKs ship, and which copy this process will actually use.
-
-    The loader keys a loaded library by its base name, so only ONE copy of a shared
-    dependency can exist per process: whichever is loaded first serves both SDKs. The
-    two SDKs do not ship the same versions — recognition currently carries
-    onnxruntime 1.24 while liveness carries 1.18 — and the newer SDK fails outright
-    against the older runtime ("The requested API version [23] is not available").
-
-    So the newer copy is chosen and loaded first, before either SDK. ONNX Runtime keeps
-    its C API backward compatible, so the SDK built against the older one still works
-    against the newer runtime; the reverse does not hold.
-    """
-    try:
-        rec = {p.name: p for p in RECOGNITION_LIB.glob(_SHARED_GLOB)}
-        liv = {p.name: p for p in LIVENESS_LIB.glob(_SHARED_GLOB)}
-    except OSError:
-        return []
-    out = []
-    for name in sorted(set(rec) & set(liv)):
-        a, b = rec[name], liv[name]
-        try:
-            identical = a.read_bytes() == b.read_bytes()
-        except OSError:
-            identical = False
-        if identical:
-            out.append({"name": name, "path": a, "identical": True, "from": "recognition"})
-            continue
-        va, vb = _dll_version(a), _dll_version(b)
-        # On a tie, or when neither declares a version, prefer recognition: it is the
-        # SDK that has so far shipped the newer dependencies.
-        pick_rec = va is None or vb is None or va >= vb
-        out.append(
-            {
-                "name": name,
-                "path": a if pick_rec else b,
-                "identical": False,
-                "from": "recognition" if pick_rec else "liveness",
-                "recognition_version": va,
-                "liveness_version": vb,
-            }
-        )
-    return out
-
-
-def _preload_shared() -> list[dict]:
-    """Load the chosen copy of every shared dependency before either SDK."""
-    chosen = shared_dependencies()
-    for entry in chosen:
-        try:
-            _LOADER(str(entry["path"]))
-            entry["loaded"] = True
-        except OSError as ex:
-            # Not fatal: some of these are pulled in by the SDK itself, and a few are
-            # not loadable on their own. The SDK load below is what really matters.
-            entry["loaded"] = False
-            entry["error"] = str(ex)
-    return chosen
-
-
-PRELOADED = _preload_shared()
-CONFLICTS = [e for e in PRELOADED if not e["identical"]]
+CONFLICTS: list = []
 
 _rec = _LOADER(str(RECOGNITION_DLL))
 _liv = _LOADER(str(LIVENESS_DLL))
@@ -235,6 +118,12 @@ _liv_activate = _bind(_liv, "FaceSDK_activate", c_int, [c_char_p])
 _liv_machine_code = _bind(_liv, "FaceSDK_getMachineCode", c_int, [c_char_p])
 _liv_license_status = _bind(_liv, "FaceSDK_getLicenseStatus", c_int, [c_char_p], required=False)
 _liv_all = _bind(_liv, "FaceSDK_liveness_all", c_int, [c_char_p, c_int, c_char_p])
+_liv_deepfake = _bind(
+    _liv, "FaceSDK_deepfake_all", c_int, [c_char_p, c_int, c_char_p], required=False
+)
+_liv_liveness_deepfake = _bind(
+    _liv, "FaceSDK_liveness_deepfake_all", c_int, [c_char_p, c_int, c_char_p], required=False
+)
 
 _MC_BUF = 768
 _STATUS_BUF = 512
@@ -572,19 +461,31 @@ def vw_poll_events() -> str:
     return _events_out.value.decode("utf-8", errors="replace")
 
 
-def tracker_session(threshold: float = 0.67):
-    """Context manager holding the one tracking session, started and stopped cleanly."""
+def tracker_session(threshold: float = 0.67, eyes: bool = False):
+    """Context manager holding the one tracking session, started and stopped cleanly.
+
+    ``eyes`` asks the tracker for eye openness only, which is what a blink check needs.
+    """
     from contextlib import contextmanager
 
     @contextmanager
     def _session():
         with _tracker_lock:
-            if vw_start(threshold) != 0:
-                raise RuntimeError("could not start the tracker")
+            previous = os.environ.get("FACEPLUGIN_TRACK_EYES")
+            if eyes:
+                os.environ["FACEPLUGIN_TRACK_EYES"] = "1"
+            else:
+                os.environ.pop("FACEPLUGIN_TRACK_EYES", None)
             try:
+                if vw_start(threshold) != 0:
+                    raise RuntimeError("could not start the tracker")
                 yield
             finally:
                 vw_stop()
+                if previous is None:
+                    os.environ.pop("FACEPLUGIN_TRACK_EYES", None)
+                else:
+                    os.environ["FACEPLUGIN_TRACK_EYES"] = previous
 
     return _session()
 
@@ -607,6 +508,32 @@ def liveness(image: str) -> str:
     with _liveness_lock:
         _liv_all(jpeg, len(jpeg), out)
     return out.value.decode("utf-8", errors="replace")
+
+
+def _liveness_image(fn, image: str, missing: str) -> str:
+    if fn is None:
+        return json.dumps(
+            {"success": False, "code": -19, "message": missing, "data": None}
+        )
+    jpeg = _jpeg_bytes(image)
+    out = ctypes.create_string_buffer(_LIVENESS_OUT)
+    with _liveness_lock:
+        fn(jpeg, len(jpeg), out)
+    return out.value.decode("utf-8", errors="replace")
+
+
+def deepfake(image: str) -> str:
+    """Whole-frame deepfake. A face does not have to be present."""
+    return _liveness_image(fn=_liv_deepfake, image=image, missing="deepfake is not available in this build")
+
+
+def liveness_deepfake(image: str) -> str:
+    """Liveness first, then deepfake. No face returns the liveness error and skips deepfake."""
+    return _liveness_image(
+        fn=_liv_liveness_deepfake,
+        image=image,
+        missing="liveness and deepfake is not available in this build",
+    )
 
 
 def warm_up() -> None:

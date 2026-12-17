@@ -56,8 +56,7 @@ app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = int(MAX_UPLOAD_MB * 1024 * 1024)
 
 analyzer = video_analysis.VideoAnalyzer(
-    # face_attribute rather than detect: the blink only needs the eyes, and it skips
-    # the quality models for roughly a third of the cost per frame.
+    # face_attribute is only the blink fallback. Tracking measures eye openness itself.
     liveness_fn=sdk.liveness, detect_fn=sdk.face_attribute, tracker=sdk
 )
 sessions = liveness_session.SessionStore(liveness_fn=sdk.liveness, analyzer=analyzer)
@@ -189,10 +188,7 @@ def backend():
             "product": "FaceRecognitionLivenessSDK",
             "sdk_version": API_VERSION,
             "backend": name,
-            "lib_dirs": {
-                "recognition": f"libs/recognition/{name}",
-                "liveness": f"libs/liveness/{name}",
-            },
+            "lib_dir": f"libs/{name}",
         }
     )
 
@@ -288,6 +284,24 @@ def liveness():
 @route("/check_liveness", ["POST"])
 def check_liveness():
     return liveness()
+
+
+@route("/deepfake", ["POST"])
+def deepfake():
+    require_liveness()
+    try:
+        return sdk_json(sdk.deepfake(_image(_body())))
+    except ValueError as ex:
+        raise ApiError(-19, str(ex) or "Image not suitable") from None
+
+
+@route("/liveness_deepfake", ["POST"])
+def liveness_deepfake():
+    require_liveness()
+    try:
+        return sdk_json(sdk.liveness_deepfake(_image(_body())))
+    except ValueError as ex:
+        raise ApiError(-19, str(ex) or "Image not suitable") from None
 
 
 # ---------------------------------------------------------------- liveness sessions
@@ -416,7 +430,7 @@ def demo_asset(asset: str):
         raise ApiError(-10, "Not found", 404)
     # Models and WASM are tens of MB; cache them so a second visit (or Start after
     # preload) does not re-download over the TLS development server.
-    max_age = 86400 if asset.startswith(("models/", "vendor/", "js/", "style.css")) else 0
+    max_age = 86400 if asset.startswith(("models/", "ort/", "js/", "style.css")) else 0
     return send_from_directory(DEMO_DIR, asset, max_age=max_age)
 
 
@@ -458,8 +472,8 @@ def unhandled(ex: Exception):
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     port = int(os.environ.get("PORT", os.environ.get("FACESDK_PORT", "8094")))
-    host = os.environ.get("FACESDK_BIND_HOST", "127.0.0.1")
-    https_enabled = os.environ.get("FACESDK_HTTPS", "0") not in {"0", "false", "False", ""}
+    host = os.environ.get("FACESDK_BIND_HOST", "0.0.0.0")
+    https_enabled = os.environ.get("FACESDK_HTTPS", "1") not in {"0", "false", "False", ""}
     ssl_cert = os.environ.get("FACESDK_SSL_CERT", "").strip()
     ssl_key = os.environ.get("FACESDK_SSL_KEY", "").strip()
     scheme = "https" if https_enabled else "http"
