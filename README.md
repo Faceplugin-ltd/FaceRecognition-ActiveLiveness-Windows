@@ -14,7 +14,7 @@ Jump: [Quick start](#quick-start) · [Get the runtime](#get-the-runtime) · [Sta
 ## Quick start
 
 - [ ] Clone [FaceRecognition-ActiveLiveness-Windows](https://github.com/Faceplugin-ltd/FaceRecognition-ActiveLiveness-Windows)
-- [ ] Download the **Lite** recognition runtime and the liveness runtime into `libs\` — [Get the runtime](#get-the-runtime). Lite, not Plus: Plus is far slower on video
+- [ ] Download recognition `runtime.zip` and the liveness runtime into `libs\` — [Get the runtime](#get-the-runtime)
 - [ ] `pip install -r requirements.txt` then `python app.py` — API and demo on **8094**
 - [ ] Copy the machine code from the terminal (or `GET /api/v1/machinecode`)
 - [ ] [Contact us](#contact) for a license key → paste it at the prompt, or `POST /api/v1/activate`
@@ -100,10 +100,10 @@ More CPU than the single-image products: this one analyses a whole video per che
 
 | Runtime | Download | Extract to |
 | ------- | -------- | ---------- |
-| Face Recognition — **Lite** (recommended) | [FaceRecognition-Windows releases](https://github.com/Faceplugin-ltd/FaceRecognition-Windows/releases/tag/latest) | `libs\cpu\` |
+| Face Recognition | [FaceRecognition-Windows releases](https://github.com/Faceplugin-ltd/FaceRecognition-Windows/releases/tag/latest) — `runtime.zip` | `libs\cpu\` |
 | Face Liveness Detection | [FaceLivenessDetection-Windows releases](https://github.com/Faceplugin-ltd/FaceLivenessDetection-Windows/releases/tag/latest) | `libs\cpu\` |
 
-The recognition release holds **two editions**. Take **Lite** unless you already know you need Plus. Put both archives in `libs\cpu\` so the libraries and `fpmodels` sit together.
+Download recognition `runtime.zip` and the liveness runtime. Extract both into `libs\cpu\` so the libraries and `fpmodels` sit together.
 
 1. Clone the repo (if you have not already):
 
