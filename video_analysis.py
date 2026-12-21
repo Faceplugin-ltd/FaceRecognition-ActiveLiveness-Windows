@@ -14,12 +14,13 @@ Each step uses the SDK calls the product already ships:
 
     passive liveness   sdk.liveness(frame)                 -> real / spoof
     tracking           sdk video worker                    -> per-frame pose and box
-    blink              eye openness on the last 15% of frames
+    blink              eye openness inside the blink step's window
 
 Tracking uses the video worker. That pass is detection, landmarks and head pose.
 Attributes, including the eyes, stay off for the whole clip. A blink is decided
-from the last 15% of frames only: the eye model when the tracker can run it,
-otherwise face_attribute on that same tail.
+from its own window only: the last 15% of frames after a head circle, or, in classic
+mode, the blink step's equal share of the video (step 2 of 4 -> 25%-50%). The eye
+model reads it when the tracker can run it, otherwise face_attribute on that window.
 
 Everything is injected (``liveness_fn``, ``detect_fn``, ``tracker``) so the logic can be
 tested without the native libraries loaded.
@@ -80,8 +81,9 @@ CIRCLE_MIN_CONSISTENCY = 0.75    # fraction of sector changes going the issued w
 TURN_MIN_DEG = 15.0
 LOOK_MIN_DEG = 10.0
 
-# Blink. The head circle is the long part; the blink is at the end, so eye
-# openness is measured on the last fraction of frames and nowhere earlier.
+# Blink. In circle mode the head circle is the long part and the blink is at the end,
+# so eye openness is measured on the last fraction of frames and nowhere earlier. In
+# classic mode the blink can be any step, so it gets that step's share of the video.
 EYE_TAIL_FRACTION = 0.15
 BLINK_MAX_DETECTS = 24           # cap the attribute calls spent looking for a blink
 # A blink at 10 fps lasts ~9 frames (the recorded one held 863 ms); sampling at least
@@ -398,20 +400,47 @@ def eye_tail_start(frame_count: int) -> int:
     return frame_count - tail
 
 
-def check_blink(frames, detect_fn, start_index: int = 0, observations=None) -> dict:
-    """Did the eyes close and open again in the last 15% of the video?
+def step_window(frame_count: int, step_index: int, step_count: int) -> tuple[int, int]:
+    """Frames [start, end) of one step when the steps share the video equally.
 
-    The search starts at the later of the issued cursor and that tail. Eye openness
-    recorded for those frames is used when the tracker supplied it. Otherwise
-    face_attribute is sampled on the same tail only.
+    Step 2 of 4 is 25%-50% of the frames, step 3 of 4 is 50%-75%.
+    """
+    if frame_count <= 0 or step_count <= 0:
+        return 0, max(0, frame_count)
+    k = max(0, min(int(step_index), step_count - 1))
+    start = (frame_count * k) // step_count
+    end = frame_count if k == step_count - 1 else (frame_count * (k + 1)) // step_count
+    return start, max(end, min(frame_count, start + 1))
+
+
+def check_blink(
+    frames, detect_fn, start_index: int = 0, observations=None, end_index: int | None = None
+) -> dict:
+    """Did the eyes close and open again inside the blink window?
+
+    Without ``end_index`` the window is the last 15% of the video, starting no earlier
+    than the issued cursor (circle mode). With it, the window is exactly
+    [start_index, end_index) (classic mode). Eye openness recorded for those frames is
+    used when the tracker supplied it. Otherwise face_attribute is sampled on the same
+    window only.
     """
     import json
 
-    start_index = max(int(start_index or 0), eye_tail_start(len(frames)))
-    result = {"type": "blink", "passed": False, "samples": []}
+    if end_index is None:
+        start_index = max(int(start_index or 0), eye_tail_start(len(frames)))
+        end_index = len(frames)
+    else:
+        start_index = max(0, int(start_index or 0))
+        end_index = min(len(frames), int(end_index))
+    result = {
+        "type": "blink",
+        "passed": False,
+        "window": [start_index, end_index],
+        "samples": [],
+    }
     tracked = [
         o for o in (observations or [])
-        if o.index >= start_index and isinstance(o.eyes_open, (int, float))
+        if start_index <= o.index < end_index and isinstance(o.eyes_open, (int, float))
     ]
     if tracked:
         seen_open = False
@@ -427,7 +456,7 @@ def check_blink(frames, detect_fn, start_index: int = 0, observations=None) -> d
         result["reason"] = "no_blink"
         return result
 
-    candidates = [f for f in frames if f[0] >= start_index]
+    candidates = [f for f in frames if start_index <= f[0] < end_index]
     if not candidates:
         result["reason"] = "no_blink"
         return result
@@ -609,18 +638,17 @@ class VideoAnalyzer:
 
         return self.track_with_attributes(frames)
 
-    def _measure_tail_eyes(self, frames, observations) -> None:
-        """Eye openness for the last 15% of frames. Earlier frames are left alone."""
-        if self._tracker is None or not frames or not observations:
+    def _measure_eyes(self, frames, observations, start: int, end: int) -> None:
+        """Eye openness for frames [start, end). Other frames are left alone."""
+        if self._tracker is None or not frames or not observations or end <= start:
             return
-        start = eye_tail_start(len(frames))
-        # The worker numbers frames from 0 in submission order, so the tail is reindexed.
-        tail = [(n, frames[i][1], frames[i][2]) for n, i in enumerate(range(start, len(frames)))]
+        # The worker numbers frames from 0 in submission order, so the window is reindexed.
+        window = [(n, frames[i][1], frames[i][2]) for n, i in enumerate(range(start, end))]
         try:
-            measured = self.track_with_videoworker(tail, eyes=True)
+            measured = self.track_with_videoworker(window, eyes=True)
         except Exception:  # noqa: BLE001
             return
-        for local, observation in zip(measured, observations[start:]):
+        for local, observation in zip(measured, observations[start:end]):
             if isinstance(local.eyes_open, (int, float)):
                 observation.eyes_open = local.eyes_open
 
@@ -662,7 +690,8 @@ class VideoAnalyzer:
         """Run each challenge in the issued plan against the video, in order."""
         results = []
         cursor = 0
-        for step_type, params in zip(plan, step_params):
+        classic = "circle" not in plan
+        for step_index, (step_type, params) in enumerate(zip(plan, step_params)):
             if step_type == "circle":
                 outcome = check_circle(
                     observations, params.get("start"), params.get("dir")
@@ -672,8 +701,15 @@ class VideoAnalyzer:
                 outcome = check_turn(observations, step_type)
             elif step_type in ("lookUp", "lookDown"):
                 outcome = check_look(observations, step_type)
+            elif step_type == "blink" and classic:
+                start, end = step_window(len(frames), step_index, len(plan))
+                self._measure_eyes(frames, observations, start, end)
+                outcome = check_blink(
+                    frames, self._detect, start_index=start, observations=observations, end_index=end
+                )
             elif step_type == "blink":
-                self._measure_tail_eyes(frames, observations)
+                start = max(cursor, eye_tail_start(len(frames)))
+                self._measure_eyes(frames, observations, start, len(frames))
                 outcome = check_blink(frames, self._detect, start_index=cursor, observations=observations)
             else:
                 outcome = {"type": step_type, "passed": True, "note": "not checked"}

@@ -245,7 +245,7 @@ The inline video is kept in memory, written to the system temp folder only while
 
 1. **Passive liveness on frame 0** — a photo, a screen or a replay is rejected before any expensive work.
 2. **Track the face across every frame** — one face, one track, start to finish. A second track id, a jump in position or a jump in size fails the check.
-3. **Check the movement is the scenario that was issued** — the circle must start in the sector the server chose and go round the right way; turns and tilts must reach the right angle in the right direction; the blink is read from the eye attributes.
+3. **Check the movement is the scenario that was issued** — the circle must start in the sector the server chose and go round the right way; turns and tilts must reach the right angle in the right direction; the blink is read from the eye attributes, inside its own window: the last 15% of the video after a head circle, or in classic mode the blink step's equal share of the video (step 2 of 4 is 25%–50% of the frames, step 3 of 4 is 50%–75%).
 
 The reply carries the verdict plus `frames`, `tracked`, `passive`, per-step outcomes and a `timings` block. A 13-second check is analysed in about **5 seconds** on CPU.
 

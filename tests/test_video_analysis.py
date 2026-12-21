@@ -282,6 +282,60 @@ def test_no_blink_when_the_eyes_stay_open():
     assert result["reason"] == "no_blink"
 
 
+def test_step_window_gives_each_classic_step_an_equal_share():
+    assert va.step_window(100, 0, 4) == (0, 25)
+    assert va.step_window(100, 1, 4) == (25, 50)
+    assert va.step_window(100, 2, 4) == (50, 75)
+    assert va.step_window(100, 3, 4) == (75, 100)
+    assert va.step_window(101, 3, 4) == (75, 101)    # the last step takes the remainder
+
+
+def _blink_at(frame_count: int, closed_at: int) -> list[Observation]:
+    """Eyes open on every frame except ``closed_at``."""
+    return [
+        Observation(index=i, t_ms=i * 100.0, track_id=1, yaw=0.0, pitch=0.0,
+                    eyes_open=0.11 if i == closed_at else 1.0)
+        for i in range(frame_count)
+    ]
+
+
+class _NoTracker(VideoAnalyzer):
+    """Eye openness comes from the observations; no native tracker to re-measure it."""
+
+    def __init__(self):
+        super().__init__(detect_fn=lambda _image: (_ for _ in ()).throw(
+            AssertionError("attribute detect ran for a tracked blink")))
+
+
+@pytest.mark.parametrize(
+    "plan, closed_at, passed",
+    [
+        (["turnLeft", "blink", "turnRight", "lookUp"], 35, True),     # step 2: 25%-50%
+        (["turnLeft", "blink", "turnRight", "lookUp"], 90, False),    # old tail, wrong step
+        (["turnLeft", "turnRight", "blink", "lookUp"], 60, True),     # step 3: 50%-75%
+        (["turnLeft", "turnRight", "blink", "lookUp"], 30, False),
+        (["blink", "turnLeft", "turnRight", "lookDown"], 10, True),   # step 1: 0%-25%
+    ],
+)
+def test_classic_blink_is_checked_in_its_own_step_window(plan, closed_at, passed):
+    frames = [(i, i * 100.0, None) for i in range(100)]
+    params = [{} for _ in plan]
+    results = _NoTracker().check_scenario(frames, _blink_at(100, closed_at), plan, params)
+    blink = results[plan.index("blink")]
+    start = 25 * plan.index("blink")
+    assert blink["window"] == [start, start + 25]
+    assert blink["passed"] is passed, blink
+
+
+def test_circle_mode_blink_still_uses_the_tail():
+    frames = [(i, i * 100.0, None) for i in range(100)]
+    results = _NoTracker().check_scenario(
+        frames, _blink_at(100, 95), ["circle", "blink"], [{"start": "right", "dir": "cw"}, {}]
+    )
+    assert results[1]["window"] == [va.eye_tail_start(100), 100]
+    assert results[1]["passed"] is True
+
+
 # ---------------------------------------------------------------- continuity
 
 
