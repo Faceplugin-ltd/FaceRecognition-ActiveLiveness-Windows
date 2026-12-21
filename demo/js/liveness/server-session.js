@@ -64,13 +64,23 @@ export async function requestSession(mode) {
  *
  * `recordingId` is the video that was just uploaded. With it, the server decides from
  * the video itself — passive liveness on the first frame, then tracking, then the
- * movement against the scenario it issued. The captures are sent as a fallback for a
- * server with no video to work from.
+ * movement against the scenario it issued. When the server does not store recordings,
+ * pass the recorded `video` instead: it goes with this request, the server runs the same
+ * analysis and deletes it. The captures are sent as a fallback for a server with no
+ * video to work from.
  */
-export async function verifySession(session, result, captures, recordingId) {
-  const res = await fetch(
-    `${API}/liveness/session/${encodeURIComponent(session.session_id)}/verify`,
-    {
+export async function verifySession(session, result, captures, recordingId, video) {
+  const url = `${API}/liveness/session/${encodeURIComponent(session.session_id)}/verify`;
+  let init;
+  if (!recordingId && video && video.blob && video.blob.size) {
+    const form = new FormData();
+    form.append("nonce", session.nonce);
+    form.append("result", JSON.stringify(result));
+    form.append("captures", JSON.stringify(captures || {}));
+    form.append("video", video.blob, `liveness.${video.ext || "webm"}`);
+    init = { method: "POST", body: form };
+  } else {
+    init = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -79,8 +89,9 @@ export async function verifySession(session, result, captures, recordingId) {
         captures: captures || {},
         recordingId: recordingId || null,
       }),
-    }
-  );
+    };
+  }
+  const res = await fetch(url, init);
   const body = await readJson(res);
   if (!body || typeof body !== "object") {
     throw new Error(`The server did not answer (HTTP ${res.status}).`);

@@ -23,16 +23,19 @@ apps.
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
 import re
 import secrets
+import shutil
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
 
-from flask import Flask, Response, request, send_from_directory
+from flask import Flask, Request, Response, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 
 import http_body
@@ -48,11 +51,27 @@ API_VERSION = "1.0.0"
 MAX_UPLOAD_MB = int(os.environ.get("FACESDK_MAX_UPLOAD_MB", "64"))
 RECORDINGS_DIR = Path(os.environ.get("FACESDK_RECORDINGS", str(ROOT / "recordings")))
 # Recordings hold biometric data. On by default to match the demo as shipped; set
-# FACESDK_RECORDINGS_ENABLED=0 to turn it off, and the page offers downloads instead.
+# FACESDK_RECORDINGS_ENABLED=0 to turn it off. The page then sends the video with the
+# verify request instead, and the server deletes it as soon as it has been analysed.
 RECORDINGS_ENABLED = os.environ.get("FACESDK_RECORDINGS_ENABLED", "1") != "0"
+# OpenCV decodes from a path, so an inline video lives here for the length of one
+# analysis. Default is the system temp folder; point it at a RAM disk to keep it off disk.
+SCRATCH_DIR = os.environ.get("FACESDK_SCRATCH") or None
+
+
+class InMemoryRequest(Request):
+    """Keep uploaded files in memory; Werkzeug spools anything over 500 KB to disk."""
+
+    # The page's result carries a per-frame log, often past Werkzeug's 500 KB field cap.
+    max_form_memory_size = int(MAX_UPLOAD_MB * 1024 * 1024)
+
+    def _get_file_stream(self, total_content_length, content_type, filename=None, content_length=None):
+        return io.BytesIO()
+
 
 log = logging.getLogger("face_demo")
 app = Flask(__name__, static_folder=None)
+app.request_class = InMemoryRequest
 app.config["MAX_CONTENT_LENGTH"] = int(MAX_UPLOAD_MB * 1024 * 1024)
 
 analyzer = video_analysis.VideoAnalyzer(
@@ -326,19 +345,23 @@ def liveness_session_create():
 def liveness_session_verify(session_id: str):
     """Redeem a session and decide the verdict.
 
-    With a ``recordingId``, the decision comes from the recorded video: passive
-    liveness on frame 0, then tracking, then the movement checked against the issued
-    scenario. That is the real check and the demo always sends one.
+    The decision comes from the video: passive liveness on frame 0, then tracking, then
+    the movement checked against the issued scenario. The video is either a stored
+    ``recordingId`` or, as multipart/form-data, a ``video`` file sent with this request.
+    An inline video is analysed and deleted; nothing is kept.
 
-    Without it, the server falls back to the frames the page captured. That is weaker —
+    With neither, the server falls back to the frames the page captured. That is weaker —
     it cannot tell whether the movement between those frames ever happened — so it is
     only for callers that have no video to give.
     """
     require_liveness()
     body = _body()
     recording_id = body.get("recordingId")
+    upload = request.files.get("video")
     try:
-        if recording_id:
+        if upload is not None:
+            verdict = _verify_inline_video(session_id, body, upload)
+        elif recording_id:
             path = _recording_video(str(recording_id))
             if path is None:
                 raise ApiError(-1, "That recording is not on this server", 404)
@@ -355,6 +378,23 @@ def liveness_session_verify(session_id: str):
     except liveness_session.SessionError as ex:
         raise ApiError(ex.code, ex.message, ex.status) from None
     return ok(verdict, "Verified" if verdict["passed"] else "Rejected")
+
+
+def _verify_inline_video(session_id: str, body: dict, upload) -> dict:
+    name = (upload.filename or "").lower()
+    suffix = ".mp4" if name.endswith(".mp4") or "mp4" in (upload.mimetype or "") else ".webm"
+    fd, path = tempfile.mkstemp(prefix="liveness-", suffix=suffix, dir=SCRATCH_DIR)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            shutil.copyfileobj(upload.stream, out)
+        if os.path.getsize(path) == 0:
+            raise ApiError(-1, "The video is empty", 400)
+        return sessions.verify_video(session_id, body.get("nonce"), body.get("result") or {}, path)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            log.warning("could not delete the inline video %s", path)
 
 
 # ---------------------------------------------------------------- recordings

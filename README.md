@@ -168,7 +168,8 @@ The API starts even if activation fails. Copy the **machine code** from the log 
 | `FACESDK_BIND_HOST` | `0.0.0.0` | listen address; `127.0.0.1` for this machine only |
 | `FACESDK_THREADS` | `8` | waitress worker threads (HTTP only) |
 | `FACESDK_RECORDINGS` | `recordings\` | where check recordings are written |
-| `FACESDK_RECORDINGS_ENABLED` | `1` | `0` turns off recording storage |
+| `FACESDK_RECORDINGS_ENABLED` | `1` | `0` turns off recording storage; videos are then verified inline and deleted |
+| `FACESDK_SCRATCH` | the system temp folder | where an inline video sits while it is analysed |
 | `FACESDK_MAX_UPLOAD_MB` | `64` | largest request; videos are a few MB |
 
 ## SDK License
@@ -224,11 +225,21 @@ The page runs the check on device with ONNX Runtime Web, recording at 10 fps. **
 POST /api/v1/recordings?ext=webm      the video as the raw body → {id}
 ```
 
+With `FACESDK_RECORDINGS_ENABLED=0` this route answers `403` and nothing is stored. The page then sends the video with the verify request instead (step 3).
+
 ### 3. The server verifies the video
 
 ```
 POST /api/v1/liveness/session/{id}/verify   {nonce, result, recordingId}
 ```
+
+Or, without storing anything, send the video inline as `multipart/form-data`:
+
+```bash
+curl -sk -X POST https://localhost:8094/api/v1/liveness/session/$SESSION_ID/verify   -F nonce=$NONCE -F 'result={"passed":true}' -F video=@check.webm
+```
+
+The inline video is kept in memory, written to the system temp folder only while it is analysed, and deleted before the reply. Set `FACESDK_SCRATCH` to use another folder. The analysis is the same as for a stored recording.
 
 [`video_analysis.py`](video_analysis.py) decides, in the order the checks are cheapest and most decisive:
 
@@ -258,7 +269,7 @@ The demo listens on **every interface** over HTTPS so a phone on your network ca
 | -------- | ------- |
 | `FACESDK_BIND_HOST` | Set `127.0.0.1` to listen on this machine only. |
 | `FACESDK_SSL_CERT` / `FACESDK_SSL_KEY` | A real certificate instead of the self-signed one. |
-| `FACESDK_RECORDINGS_ENABLED` | `0` turns off recording storage. |
+| `FACESDK_RECORDINGS_ENABLED` | `0` turns off recording storage. Checks still verify the full video, sent inline and deleted after analysis. |
 
 `POST /api/v1/activate` overwrites `license.txt` and is **not authenticated** — the same behaviour as the stand-alone apps. Do not expose this server to an untrusted network.
 
@@ -285,8 +296,8 @@ Open **https://localhost:8094/**. The result screen shows what the server found 
 The part worth keeping is the contract, not the UI:
 
 1. `POST /liveness/session` → run the plan you are given, with the circle start and direction the server chose.
-2. Upload the recording, and only if your own check passed.
-3. `POST /liveness/session/{id}/verify` with the `recordingId` → show the **server's** verdict, not your own.
+2. Only if your own check passed, send the video: upload it to `/recordings`, or attach it to the next step.
+3. `POST /liveness/session/{id}/verify` with the `recordingId`, or with the video inline as multipart `video` → show the **server's** verdict, not your own.
 
 [`demo/js/liveness/server-session.js`](demo/js/liveness/server-session.js) is that whole client side, in about a hundred lines.
 

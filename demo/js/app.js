@@ -409,7 +409,9 @@ async function finish() {
   // liveness on its first frame, then tracking the face across it, then checking the
   // movement really is the scenario it asked for.
   let serverVerdict = null;
-  if (sendToServer && !saved.id) {
+  // A server that does not store recordings still gets the video, inline with verify.
+  const hasVideo = !!(video && video.blob && video.blob.size);
+  if (sendToServer && !saved.id && !hasVideo) {
     // The video is the evidence. Without it the server could only look at a handful of
     // stills, which cannot show whether the movement between them ever happened, so
     // this is reported as a failure rather than quietly checked the weaker way.
@@ -423,9 +425,10 @@ async function finish() {
     try {
       serverVerdict = await verifySession(
         issued,
-        { ...meta, recordingId: saved.id },
+        { ...meta, recordingId: saved.id || null },
         captures,
-        saved.id
+        saved.id,
+        saved.id ? null : video
       );
       passed = serverVerdict.passed === true;
       if (!passed) {
@@ -494,8 +497,11 @@ function buildMetadata(summary, video) {
 // Replies are enveloped as {success, code, message, data}; the id is in `data`.
 const unwrap = (body) => (body && typeof body === "object" && body.data) || body || {};
 
+// Set once the server answers 403: it does not store recordings, so stop uploading them.
+let recordingStorageOff = false;
+
 async function saveRecording(video, meta) {
-  if (!SAVE_URL) return { ok: false, reason: "disabled" };
+  if (!SAVE_URL || recordingStorageOff) return { ok: false, reason: "disabled" };
   try {
     let id = null;
     if (video && video.blob.size) {
@@ -504,6 +510,10 @@ async function saveRecording(video, meta) {
         headers: { "Content-Type": video.mimeType.split(";")[0] },
         body: video.blob,
       });
+      if (r.status === 403) {
+        recordingStorageOff = true;
+        return { ok: false, reason: "disabled" };
+      }
       if (!r.ok) throw new Error(`video upload failed: HTTP ${r.status}`);
       const data = unwrap(await r.json());
       id = data.id;
